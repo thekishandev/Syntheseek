@@ -1,24 +1,21 @@
-import { NextResponse } from 'next/server';
+import { isCerebrasConfigured, isExaConfigured } from "@/utils/clients";
+import { NextResponse } from "next/server";
 
 export async function GET() {
-  try {
-    // Basic health check - returns 200 if app is running
-    return NextResponse.json(
-      { 
-        status: 'healthy',
-        timestamp: new Date().toISOString(),
-        service: 'Syntheseek AI Search Engine',
-        sponsors: ['Cerebras', 'Meta Llama', 'Docker']
+  return NextResponse.json(
+    {
+      status: "healthy",
+      timestamp: new Date().toISOString(),
+      service: "Syntheseek AI Search Engine",
+      providers: {
+        exa: isExaConfigured(),
+        cerebras: isCerebrasConfigured(),
       },
-      { status: 200 }
-    );
-  } catch (error) {
-    return NextResponse.json(
-      { 
-        status: 'unhealthy',
-        error: 'Service unavailable'
+      models: {
+        synthesis: "llama-4-scout-17b-16e-instruct",
+        followUps: "llama3.1-8b",
       },
-      { status: 503 }
-    );
-  }
+    },
+    { status: 200 }
+  );
 }

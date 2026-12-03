@@ -1,67 +1,100 @@
-import { cerebrasClient } from "@/utils/clients";
+import { getCerebrasClient, isCerebrasConfigured } from "@/utils/clients";
+import { buildSimilarCacheKey } from "@/utils/cache-key";
+import {
+  answerRequestSchema,
+  createRateLimiter,
+  getClientIp,
+} from "@/utils/security";
+import { unstable_cache } from "next/cache";
 import { NextResponse } from "next/server";
-import { SearchResults } from "@/utils/sharedTypes";
-import { unstable_cache } from 'next/cache';
-import { createHash } from 'crypto';
 
-// Create a cached version of the similar questions generation
+const limiter = createRateLimiter(40, 60_000);
+
+async function fetchSimilarQuestionsFromModel(
+  _cacheKey: string,
+  question: string,
+  sourcesContext: string
+): Promise<string[]> {
+  const cerebras = getCerebrasClient();
+  const completion = await cerebras.chat.completions.create({
+    model: "llama3.1-8b",
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+        content: `Generate 3 concise standalone follow-up search questions based on the user's question and source excerpts. Each follow-up question must be under 20 words, include concrete entity names (no vague "it" or "the project"), match the user's language, and never repeat the original question. Return strict JSON: {"questions": ["...", "...", "..."]}.`,
+      },
+      {
+        role: "user",
+        content: `Original question: ${question}\n\n${
+          sourcesContext ? `Search results:\n${sourcesContext}` : ""
+        }`,
+      },
+    ],
+  });
+
+  const choices = (
+    completion as { choices?: Array<{ message?: { content?: string } }> }
+  )?.choices;
+  const raw = choices?.[0]?.message?.content || '{"questions": []}';
+
+  const parsed = JSON.parse(raw) as { questions?: unknown };
+  if (!Array.isArray(parsed.questions)) return [];
+
+  return parsed.questions
+    .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+    .map((q) => q.trim())
+    .slice(0, 3);
+}
+
 const getCachedSimilarQuestions = unstable_cache(
-  async (question: string, sourcesContext: string) => {
-    const similarQuestions = await cerebrasClient.chat.completions.create({
-      messages: [
-        {
-          role: "system",
-          content: `
-            You are a helpful assistant that helps the user to ask related questions, based on user's original question and the search results found for that question. Please identify worthwhile topics that can be follow-ups, and write 3 questions no longer than 20 words each. Please make sure that specifics, like events, names, locations, are included in follow up questions so they can be asked standalone. For example, if the original question asks about "the Manhattan project", in the follow up question, do not just say "the project", but use the full name "the Manhattan project". Your related questions must be in the same language as the original question.
-
-            Use the search results below to generate more relevant and specific follow-up questions that dive deeper into the topic or explore related aspects mentioned in the sources.
-
-            Please provide these 3 related questions as a JSON object with a "questions" array containing 3 strings. Do NOT repeat the original question. ONLY return the JSON object, I will get fired if you don't return JSON.`,
-        },
-        {
-          role: "user",
-          content: `Original question: ${question}
-
-${sourcesContext ? `Search results:\n${sourcesContext}` : ''}
-
-Generate 3 related follow-up questions based on the original question and the search results above.`,
-        },
-      ],
-      response_format: { type: "json_object" },
-      model: "llama3.1-8b",
-    });
-
-  const content = (similarQuestions as any)?.choices?.[0]?.message?.content
-  let response = content || '{"questions": []}'
-    let parsedResponse = JSON.parse(response);
-
-    return parsedResponse.questions || [];
-  },
-  ['similar-questions'],
+  fetchSimilarQuestionsFromModel,
+  ["syntheseek-similar-questions-v2"],
   {
-    revalidate: 3600, // Cache for 1 hour
-    tags: ['similar-questions']
+    revalidate: 3600,
+    tags: ["similar-questions"],
   }
 );
 
 export async function POST(request: Request) {
-  let { question, sources } = await request.json();
+  const clientIp = getClientIp(request.headers);
+  const rate = limiter.check(clientIp);
+  if (!rate.allowed) {
+    return NextResponse.json([], { status: 429 });
+  }
 
-  // Create context from sources with reduced length to avoid context length errors
-  const sourcesContext = sources && sources.length > 0
-    ? sources.map((source: SearchResults) => `Title: ${source.title}\nContent: ${source.content?.substring(0, 500)}...`).join('\n\n')
-    : '';
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json([], { status: 400 });
+  }
 
-  // Create a cache key based on question and sources content
-  const cacheKey = createHash('md5')
-    .update(`${question}:${sourcesContext}`)
-    .digest('hex');
+  const parsed = answerRequestSchema.safeParse(body);
+  if (!parsed.success || !isCerebrasConfigured()) {
+    return NextResponse.json([]);
+  }
+
+  const { question, sources } = parsed.data;
+  const sourcesContext = sources
+    .slice(0, 6)
+    .map(
+      (s) =>
+        `Title: ${s.title || s.url}\nExcerpt: ${s.content.slice(0, 400)}`
+    )
+    .join("\n\n");
+
+  const cacheKey = buildSimilarCacheKey(question, sourcesContext);
 
   try {
-    const questions = await getCachedSimilarQuestions(question, sourcesContext);
+    const questions = await getCachedSimilarQuestions(
+      cacheKey,
+      question,
+      sourcesContext
+    );
     return NextResponse.json(questions);
   } catch (error) {
-    console.error('Error generating similar questions:', error);
+    console.error("Error generating similar questions:", error);
     return NextResponse.json([]);
   }
 }

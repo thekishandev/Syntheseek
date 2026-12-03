@@ -1,36 +1,35 @@
 import type { Metadata } from "next";
-import { Lexend } from "next/font/google";
-import PlausibleProvider from "next-plausible";
+import Script from "next/script";
+import { Toaster } from "react-hot-toast";
 import "./globals.css";
 
-const inter = Lexend({ subsets: ["latin"] });
+const appUrl =
+  process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://syntheseek.vercel.app";
+const plausibleDomain = process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN?.trim();
 
-let title = "Syntheseek – AI Search Engine";
-let description =
-  "Search smarter and faster with our open source AI search engine";
-let url = "https://syntheseek.vercel.app/";
-let ogimage = "https://syntheseek.vercel.app/image.png";
-let sitename = "https://syntheseek.vercel.app/";
+const title = "Syntheseek — Ultrafast AI Search & Synthesis";
+const description =
+  "Neural web retrieval via Exa.ai paired with sub-second Cerebras Llama 4 synthesis, inline citations, and adaptive follow-up questions.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(url),
+  metadataBase: new URL(appUrl),
   title,
   description,
   icons: {
     icon: "/favicon.ico",
   },
   openGraph: {
-    images: [ogimage],
+    images: ["/image.png"],
     title,
     description,
-    url: url,
-    siteName: sitename,
+    url: appUrl,
+    siteName: "Syntheseek",
     locale: "en_US",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    images: [ogimage],
+    images: ["/image.png"],
     title,
     description,
   },
@@ -42,14 +41,43 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <head>
-        <PlausibleProvider domain="syntheseek.ai" />
-      </head>
-      <body className={`${inter.className} min-h-screen bg-morphic-noise`}>        
-        <div className="flex min-h-screen flex-col justify-between">
-        {children}
+    <html lang="en" className="dark">
+      <body className="min-h-screen bg-[#06070a] font-sans text-zinc-100 antialiased relative overflow-x-hidden">
+        {/* Ambient obsidian aurora + subtle dot-grid backdrop */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 -z-10 bg-obsidian-aurora"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 -z-10 dot-grid [mask-image:radial-gradient(ellipse_75%_65%_at_50%_15%,#000_55%,transparent_100%)]"
+        />
+
+        <div className="relative flex min-h-screen flex-col justify-between">
+          {children}
         </div>
+
+        <Toaster
+          position="top-center"
+          toastOptions={{
+            duration: 2400,
+            style: {
+              background: "#0f141e",
+              color: "#f4f4f5",
+              border: "1px solid rgba(255,255,255,0.12)",
+              fontSize: "13px",
+              borderRadius: "12px",
+            },
+          }}
+        />
+
+        {plausibleDomain && (
+          <Script
+            defer
+            data-domain={plausibleDomain}
+            src="https://plausible.io/js/script.js"
+          />
+        )}
       </body>
     </html>
   );

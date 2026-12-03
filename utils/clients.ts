@@ -1,14 +1,55 @@
-import Exa from "exa-js";
+import { createCerebras } from "@ai-sdk/cerebras";
 import Cerebras from "@cerebras/cerebras_cloud_sdk";
-import { createCerebras } from '@ai-sdk/cerebras';
+import Exa from "exa-js";
 
-export const cerebrasClient = new Cerebras({
-    apiKey: process.env.CEREBRAS_API_KEY,
-});
+function readKey(name: string): string | null {
+  const raw = process.env[name]?.trim();
+  if (!raw || raw.startsWith("your_") || raw.includes("placeholder")) {
+    return null;
+  }
+  return raw;
+}
 
-// Create Cerebras client for AI SDK
-export const cerebrasClientAISDK = createCerebras({
-  apiKey: process.env.CEREBRAS_API_KEY ?? '',
-});
+export function isCerebrasConfigured(): boolean {
+  return Boolean(readKey("CEREBRAS_API_KEY"));
+}
 
-export const exaClient = new Exa(process.env.EXA_API_KEY);
+export function isExaConfigured(): boolean {
+  return Boolean(readKey("EXA_API_KEY"));
+}
+
+let cachedCerebras: Cerebras | null = null;
+let cachedExa: Exa | null = null;
+
+export function getCerebrasClient(): Cerebras {
+  const apiKey = readKey("CEREBRAS_API_KEY");
+  if (!apiKey) {
+    throw new Error("CEREBRAS_API_KEY is not configured.");
+  }
+  if (!cachedCerebras) {
+    cachedCerebras = new Cerebras({ apiKey });
+  }
+  return cachedCerebras;
+}
+
+export function getCerebrasModel(
+  modelId: string = "llama-4-scout-17b-16e-instruct"
+) {
+  const apiKey = readKey("CEREBRAS_API_KEY");
+  if (!apiKey) {
+    throw new Error("CEREBRAS_API_KEY is not configured.");
+  }
+  const provider = createCerebras({ apiKey });
+  return provider(modelId);
+}
+
+export function getExaClient(): Exa {
+  const apiKey = readKey("EXA_API_KEY");
+  if (!apiKey) {
+    throw new Error("EXA_API_KEY is not configured.");
+  }
+  if (!cachedExa) {
+    cachedExa = new Exa(apiKey);
+  }
+  return cachedExa;
+}

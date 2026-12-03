@@ -1,48 +1,95 @@
-import { streamText } from 'ai';
-import { SearchResults } from "@/utils/sharedTypes";
-import { cerebrasClientAISDK } from '@/utils/clients';
+import { getCerebrasModel, isCerebrasConfigured } from "@/utils/clients";
+import {
+  answerRequestSchema,
+  createRateLimiter,
+  FocusMode,
+  getClientIp,
+  getSafeExternalUrl,
+} from "@/utils/security";
+import { streamText } from "ai";
+import { NextResponse } from "next/server";
 
 export const maxDuration = 45;
 
+const limiter = createRateLimiter(30, 60_000);
+
+const FOCUS_STYLE_HINTS: Record<FocusMode, string> = {
+  web: "Provide a clear, balanced overview structured for fast reading.",
+  deep: "Provide thorough technical depth, tradeoffs, and multi-angle synthesis.",
+  code: "Emphasize concrete APIs, architecture patterns, and clean code examples when relevant.",
+  academic:
+    "Use formal analytical framing, summarize methodologies and caveats carefully, and note consensus vs open questions.",
+};
+
 export async function POST(request: Request) {
+  const clientIp = getClientIp(request.headers);
+  const rate = limiter.check(clientIp);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded. Please wait before asking again." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rate.retryAfterSeconds) },
+      }
+    );
+  }
+
+  let body: unknown;
   try {
-    const { question, sources } = await request.json();
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
 
-    if (!sources || !Array.isArray(sources)) {
-      return new Response(JSON.stringify({ error: 'Invalid sources format' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
+  const parsed = answerRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || "Invalid answer request." },
+      { status: 400 }
+    );
+  }
 
-    const finalResults: SearchResults[] = sources;
+  if (!isCerebrasConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          "CEREBRAS_API_KEY is not configured on this server. Add it in .env to enable AI answer synthesis.",
+      },
+      { status: 503 }
+    );
+  }
 
-    const mainAnswerPrompt = `
-    Given a user question and some context, please write a clean, concise and accurate answer to the question based on the context. You will be given a set of related contexts to the question, each starting with a reference number like [[citation:x]], where x is a number. Please use the context when crafting your answer.
+  const { question, sources, focus } = parsed.data;
 
-    Your answer must be correct, accurate and written by an expert using an unbiased and professional tone. Please limit to 1024 tokens. Do not give any information that is not related to the question, and do not repeat. Say "information is missing on" followed by the related topic, if the given context do not provide sufficient information.
+  const safeContexts = sources
+    .filter((source) => Boolean(getSafeExternalUrl(source.url)))
+    .map(
+      (source, index) =>
+        `[${index + 1}] Title: ${source.title || source.url}\nURL: ${source.url}\nExcerpt: ${source.content.slice(0, 2000)}`
+    )
+    .join("\n\n");
 
-    Here are the set of contexts:
+  const systemPrompt = `You are Syntheseek, an objective AI research engine powered by Cerebras and Meta Llama.
+${FOCUS_STYLE_HINTS[focus]}
 
-    <contexts>
-    ${finalResults.map(
-      (result, index) => `[[citation:${index}]] ${result.content.slice(0, 2_000)} \n\n`,
-    )}
-    </contexts>
+Rules:
+- Synthesize a clear, concise, expert answer strictly grounded in the numbered sources below.
+- Format your response in clean GitHub-Flavored Markdown (short sections, bullet points, comparison tables or fenced code blocks where useful). Never output raw HTML tags.
+- Cite supporting claims inline using bracketed source numbers matching the numbered contexts, e.g. [1] or [2]. Do not invent citation numbers outside the provided range.
+- If the provided sources do not contain enough information, state clearly what is missing without fabricating facts.
+- Stay focused and concise (under 900 words).
 
-    Remember, don't blindly repeat the contexts verbatim and don't tell the user how you used the citations – just respond with the answer. It is very important for my career that you follow these instructions. Here is the user question:
-   
-    Return the answer as html for the section html, no body or head and not markdown!
+<contexts>
+${safeContexts || "No external web excerpts provided."}
+</contexts>`;
 
-    Never output References or citations!
-    `;
-
+  try {
     const result = streamText({
-      model: cerebrasClientAISDK("llama-4-scout-17b-16e-instruct"),
-      system: mainAnswerPrompt,
+      model: getCerebrasModel("llama-4-scout-17b-16e-instruct"),
+      system: systemPrompt,
       messages: [
         {
-          role: 'user',
+          role: "user",
           content: question,
         },
       ],
@@ -50,13 +97,10 @@ export async function POST(request: Request) {
 
     return result.toTextStreamResponse();
   } catch (error) {
-    console.error('Error in getAnswer:', error);
-    return new Response(
-      JSON.stringify({ error: 'An error occurred while processing your request' }),
-      {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      }
+    console.error("Error in getAnswer:", error);
+    return NextResponse.json(
+      { error: "Failed to generate synthesis response from Cerebras." },
+      { status: 502 }
     );
   }
 }

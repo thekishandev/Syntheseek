@@ -13,10 +13,10 @@ This guide will help you deploy Syntheseek using Docker in under 5 minutes.
 ```bash
 # Clone the repository
 git clone https://github.com/thekishandev/Syntheseek.git
-cd Syntheseek/syntheseek
+cd Syntheseek
 
 # Create environment file
-cp .example.env .env
+cp .env.example .env
 
 # Edit .env and add your API keys
 nano .env  # or use your preferred editor
